@@ -1,19 +1,35 @@
 import { ChevronDown, Code2, Hash, ImagePlus, Send, Type, X } from 'lucide-react'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Avatar } from './Content'
 import { json, message, request, type Draft, type Member, type Post, type Topic } from './api'
 
 const languages = ['纯文本', 'Java', 'JavaScript', 'TypeScript', 'Python', 'SQL', 'Bash', 'JSON', 'YAML', 'CSS', 'HTML']
 
+type LocalDraft = Draft & { tagText: string }
+const emptyDraft: LocalDraft = { title: '', body: '', tags: [], tagText: '' }
+
+function readDraft(key: string): LocalDraft {
+  try {
+    const stored = JSON.parse(localStorage.getItem(key) ?? 'null')
+    if (!stored || typeof stored.title !== 'string' || typeof stored.body !== 'string' ||
+      !Array.isArray(stored.tags) || !stored.tags.every((tag: unknown) => typeof tag === 'string')) return emptyDraft
+    return { title: stored.title, body: stored.body, tags: stored.tags, tagText: typeof stored.tagText === 'string' ? stored.tagText : '' }
+  } catch {
+    return emptyDraft
+  }
+}
+
 export function Composer({ viewer, post, onSave, onCancel }: {
   viewer: Member; post?: Post; onSave: (entry: Post) => void; onCancel?: () => void
 }) {
-  const [title, setTitle] = useState(post?.title ?? '')
-  const [body, setBody] = useState(post?.body ?? '')
-  const [tags, setTags] = useState(post?.tags ?? [])
-  const [tagText, setTagText] = useState('')
-  const [showTitle, setShowTitle] = useState(Boolean(post?.title))
-  const [showTags, setShowTags] = useState(false)
+  const draftKey = `sharehub:draft:${viewer.id}`
+  const [initial] = useState<LocalDraft>(() => post ? { ...emptyDraft, title: post.title, body: post.body, tags: post.tags } : readDraft(draftKey))
+  const [title, setTitle] = useState(initial.title)
+  const [body, setBody] = useState(initial.body)
+  const [tags, setTags] = useState(initial.tags)
+  const [tagText, setTagText] = useState(initial.tagText)
+  const [showTitle, setShowTitle] = useState(Boolean(initial.title))
+  const [showTags, setShowTags] = useState(Boolean(initial.tagText))
   const [suggestions, setSuggestions] = useState<{ query: string; items: Topic[] }>({ query: '', items: [] })
   const [suggestionError, setSuggestionError] = useState('')
   const tagInput = useRef<HTMLInputElement>(null)
@@ -31,6 +47,26 @@ export function Composer({ viewer, post, onSave, onCancel }: {
   const codeInput = useRef<HTMLTextAreaElement>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [draftStatus, setDraftStatus] = useState('')
+  const lastSavedDraft = useRef<string | null>(null)
+
+  useLayoutEffect(() => {
+    if (post) return
+    const hasContent = Boolean(title || body || tags.length || tagText)
+    try {
+      if (hasContent) {
+        const value = JSON.stringify({ title, body, tags, tagText } satisfies LocalDraft)
+        localStorage.setItem(draftKey, value)
+        lastSavedDraft.current = value
+      } else if (lastSavedDraft.current !== null) {
+        if (localStorage.getItem(draftKey) === lastSavedDraft.current) localStorage.removeItem(draftKey)
+        lastSavedDraft.current = null
+      }
+      setDraftStatus(hasContent ? '草稿已保存到此浏览器' : '')
+    } catch {
+      setDraftStatus('此浏览器暂时无法保存草稿')
+    }
+  }, [post, draftKey, title, body, tags, tagText])
 
   useEffect(() => {
     const current = urls.current
@@ -114,6 +150,12 @@ export function Composer({ viewer, post, onSave, onCancel }: {
         files.forEach(({ file }) => data.append('images', file))
         saved = await request<Post>('/posts', { method: 'POST', body: data })
       }
+      if (!post) {
+        try {
+          if (localStorage.getItem(draftKey) === lastSavedDraft.current) localStorage.removeItem(draftKey)
+          lastSavedDraft.current = null
+        } catch { /* The draft effect retries after clearing the form. */ }
+      }
       setTitle('')
       setBody('')
       setTags([])
@@ -131,14 +173,14 @@ export function Composer({ viewer, post, onSave, onCancel }: {
     }
   }
 
-  return <form className="surface composer" id={post ? undefined : 'composer'} onSubmit={submit}>
-    <div className="compose-main">
+  return <form className="surface composer" id={post ? undefined : 'composer'} onSubmit={submit} aria-busy={busy}>
+    <fieldset className="compose-main" disabled={busy}>
       <Avatar member={viewer} />
       <div className="compose-fields">
         {showTitle && <input className="compose-title" maxLength={120} value={title} onChange={event => setTitle(event.target.value)} placeholder="给这条分享加个标题（选填）" aria-label="标题" />}
         <textarea id={post ? undefined : 'share-body'} className="compose-message" ref={input} value={body}
           onChange={event => setBody(event.target.value)} rows={body.split('\n').length > 3 ? 6 : 2}
-          placeholder="今天想分享点什么？" maxLength={12000} aria-label="分享正文" />
+          placeholder="记个踩坑，或分享一段可复用的代码…" maxLength={12000} aria-label="分享正文" />
         {files.length > 0 && <div className="thumbnails">{files.map(({ file, url }) => <div key={url}>
           <img src={url} alt={file.name} />
           <button type="button" className="remove-image" aria-label={`移除图片 ${file.name}`} onClick={() => {
@@ -173,9 +215,10 @@ export function Composer({ viewer, post, onSave, onCancel }: {
           <button type="button" className="primary" disabled={!code.trim()} onClick={addCode}>插入代码</button>
         </div>}
         {error && <p className="error" role="alert">{error}</p>}
+        {draftStatus && <p className="draft-status muted" role="status">{draftStatus}</p>}
       </div>
-    </div>
-    <div className="composer-footer">
+    </fieldset>
+    <fieldset className="composer-footer" disabled={busy}>
       <div className="tools">
         {!post && <><input ref={fileInput} hidden type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={event => {
           selectFiles(event.target.files)
@@ -192,6 +235,6 @@ export function Composer({ viewer, post, onSave, onCancel }: {
           <Send size={15} /> {busy ? '提交中' : post ? '保存' : '发布'}
         </button>
       </div>
-    </div>
+    </fieldset>
   </form>
 }

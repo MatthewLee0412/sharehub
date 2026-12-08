@@ -22,13 +22,16 @@ class Api {
     private final Media media;
     private final Accounts accounts;
     private final Topics topics;
+    private final Notifications notifications;
     private final boolean demo;
 
-    Api(Timeline timeline, Media media, Accounts accounts, Topics topics, @Value("${sharehub.demo}") boolean demo) {
+    Api(Timeline timeline, Media media, Accounts accounts, Topics topics, Notifications notifications,
+        @Value("${sharehub.demo}") boolean demo) {
         this.timeline = timeline;
         this.media = media;
         this.accounts = accounts;
         this.topics = topics;
+        this.notifications = notifications;
         this.demo = demo;
     }
 
@@ -41,8 +44,9 @@ class Api {
     @GetMapping("/posts")
     List<Timeline.Entry> feed(Principal user, @RequestParam(defaultValue = "") String q,
         @RequestParam(defaultValue = "") String tag, @RequestParam(required = false) Long before,
+        @RequestParam(required = false) Integer beforeRank,
         @RequestParam(defaultValue = "false") boolean mine, @RequestParam(defaultValue = "false") boolean favorites) {
-        return timeline.feed(user.getName(), q, tag, before, mine, favorites);
+        return timeline.feed(user.getName(), q, tag, before, beforeRank, mine, favorites);
     }
 
     @GetMapping("/members")
@@ -100,6 +104,11 @@ class Api {
         return timeline.comments(id, before, after);
     }
 
+    @GetMapping("/posts/{id}/comments/{commentId}")
+    Timeline.LocatedComment locateComment(@PathVariable long id, @PathVariable long commentId) {
+        return timeline.locateComment(id, commentId);
+    }
+
     @GetMapping("/posts/{id}/comments/{commentId}/replies")
     List<Timeline.Comment> replies(@PathVariable long id, @PathVariable long commentId,
         @RequestParam(required = false) Long before) {
@@ -110,6 +119,22 @@ class Api {
     @ResponseStatus(HttpStatus.CREATED)
     Timeline.PublishedComment comment(@PathVariable long id, @RequestBody Reply reply, Principal user) {
         return timeline.comment(id, user.getName(), reply.body(), reply.replyToId());
+    }
+
+    @GetMapping("/notifications")
+    Notifications.Page notifications(Principal user, @RequestParam(required = false) Long before) {
+        return notifications.list(timeline.member(user.getName()).profile().id(), before);
+    }
+
+    @GetMapping("/notifications/unread")
+    Map<String, Long> unread(Principal user) {
+        return Map.of("unread", notifications.unread(timeline.member(user.getName()).profile().id()));
+    }
+
+    @PutMapping("/notifications/{id}/read")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void markRead(Principal user, @PathVariable long id) {
+        notifications.markRead(timeline.member(user.getName()).profile().id(), id);
     }
 
     @GetMapping("/media/{name}")

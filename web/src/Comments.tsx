@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronUp, CornerUpLeft, Send, X } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { json, message, request, type Member, type Post, type PublishedReply, type Reply } from './api'
+import { json, message, request, type LocatedReply, type Member, type Post, type PublishedReply, type Reply } from './api'
 import { Avatar, dateLabel } from './Content'
 
 type Page = { items: Reply[]; cursor: number | null }
@@ -12,7 +12,9 @@ function mergeComments(first: Reply[], second: Reply[]) {
     .sort((a, b) => b.id - a.id)
 }
 
-export function Comments({ post, viewer, onReply }: { post: Post; viewer: Member; onReply: (total: number) => void }) {
+export function Comments({ post, viewer, onReply, focusId }: {
+  post: Post; viewer: Member; onReply: (total: number) => void; focusId?: number
+}) {
   const [roots, setRoots] = useState<Page>()
   const [threads, setThreads] = useState<Record<number, Thread>>({})
   const [target, setTarget] = useState<Reply>()
@@ -21,6 +23,10 @@ export function Comments({ post, viewer, onReply }: { post: Post; viewer: Member
   const [loadingRoots, setLoadingRoots] = useState(false)
   const [listError, setListError] = useState('')
   const [writeError, setWriteError] = useState('')
+  const [located, setLocated] = useState<LocatedReply>()
+  const [locationError, setLocationError] = useState('')
+  const [locationRetry, setLocationRetry] = useState(0)
+  const focused = useRef<number | undefined>(undefined)
   const input = useRef<HTMLTextAreaElement>(null)
   const path = `/posts/${post.id}/comments`
 
@@ -65,6 +71,41 @@ export function Comments({ post, viewer, onReply }: { post: Post; viewer: Member
     }
   }
 
+  useEffect(() => {
+    focused.current = undefined
+    setLocated(undefined)
+    setLocationError('')
+    if (focusId === undefined) return
+    const controller = new AbortController()
+    request<LocatedReply>(`${path}/${focusId}`, { signal: controller.signal }).then(result => {
+      if (controller.signal.aborted) return
+      setLocated(result)
+      if (result.comment.parentId !== null) {
+        const id = result.root.id
+        if (threads[id]?.page || threads[id]?.loading) {
+          setThreads(previous => ({ ...previous, [id]: { ...previous[id], open: true } }))
+        } else {
+          void openThread(id)
+        }
+      }
+    }).catch(error => { if (!controller.signal.aborted) setLocationError(message(error)) })
+    return () => controller.abort()
+  }, [path, focusId, locationRetry])
+
+  const waitingForThread = located?.comment.parentId != null && Boolean(threads[located.comment.parentId]?.loading)
+  useEffect(() => {
+    if (located?.comment.id !== focusId || focusId === undefined || focused.current === focusId ||
+      (!roots && !listError) || waitingForThread) return
+    const frame = requestAnimationFrame(() => {
+      const element = document.getElementById(`comment-${focusId}`)
+      if (!element) return
+      focused.current = focusId
+      element.focus({ preventScroll: true })
+      element.scrollIntoView({ block: 'center', behavior: 'instant' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [roots, listError, located, focusId, waitingForThread])
+
   function selectReply(item: Reply) {
     setTarget(item)
     setWriteError('')
@@ -88,6 +129,8 @@ export function Comments({ post, viewer, onReply }: { post: Post; viewer: Member
         const id = item.parentId
         setRoots(previous => previous && { ...previous, items: previous.items.map(root => root.id === id
           ? { ...root, replyCount: result.threadCount } : root) })
+        setLocated(previous => previous?.root.id === id
+          ? { ...previous, root: { ...previous.root, replyCount: result.threadCount } } : previous)
         // Show the saved reply immediately, even when loading the rest of the discussion fails.
         setThreads(previous => ({
           ...previous, [id]: { ...previous[id], open: true, page: {
@@ -106,7 +149,7 @@ export function Comments({ post, viewer, onReply }: { post: Post; viewer: Member
   }
 
   function comment(item: Reply, children?: ReactNode) {
-    return <div id={'comment-' + item.id} className="reply" key={item.id}>
+    return <div id={'comment-' + item.id} className={`reply${item.id === focusId ? ' reply-highlighted' : ''}`} tabIndex={-1} key={item.id}>
       <Avatar member={item.author} size="small" />
       <div className="reply-body">
         <div className="reply-byline"><strong>{item.author.name}</strong><time dateTime={item.publishedAt}>{dateLabel(item.publishedAt)}</time></div>
@@ -120,6 +163,9 @@ export function Comments({ post, viewer, onReply }: { post: Post; viewer: Member
     </div>
   }
 
+  const currentLocation = located?.comment.id === focusId ? located : undefined
+  const visibleRoots = currentLocation ? mergeComments([currentLocation.root], roots?.items ?? []) : roots?.items
+
   return <section id="comments" className="surface comments">
     <h2>评论 <span>{post.replies}</span></h2>
     {target && <div className="reply-target"><span>回复 <strong>{target.author.name}</strong></span>
@@ -132,13 +178,18 @@ export function Comments({ post, viewer, onReply }: { post: Post; viewer: Member
       <button className="primary" disabled={!roots || busy || !body.trim()}><Send size={15} /> {busy ? '发送中' : '发送'}</button>
     </form>
     {writeError && <p className="error" role="alert">{writeError}</p>}
+    {locationError && <div className="comment-feedback"><p className="error" role="alert">{locationError}</p>
+      <button className="plain" onClick={() => setLocationRetry(value => value + 1)}>重新定位</button>
+    </div>}
     {listError && <div className="comment-feedback"><p className="error" role="alert">{listError}</p>
       <button className="plain" disabled={loadingRoots} onClick={() => void loadRoots(roots?.cursor ?? undefined)}>重试</button>
     </div>}
     {!roots && !listError && <p className="muted" role="status">正在加载评论…</p>}
-    {roots?.items.length === 0 && <p className="muted">还没有评论</p>}
-    {roots?.items.map(item => {
+    {visibleRoots?.length === 0 && <p className="muted">还没有评论</p>}
+    {visibleRoots?.map(item => {
       const thread = threads[item.id]
+      const locatedReply = currentLocation?.comment.parentId === item.id ? currentLocation.comment : null
+      const replies = locatedReply ? mergeComments([locatedReply], thread?.page?.items ?? []) : thread?.page?.items
       return <div key={item.id}>
         {comment(item, item.replyCount > 0 && <button className="entry-action thread-toggle" type="button" aria-expanded={Boolean(thread?.open)}
           onClick={() => {
@@ -152,7 +203,7 @@ export function Comments({ post, viewer, onReply }: { post: Post; viewer: Member
           {thread?.open ? '收起回复' : `${item.replyCount} 条回复`}
         </button>)}
         {thread?.open && <div className="thread" aria-label={`${item.author.name} 的评论回复`}>
-          {thread.page?.items.map(reply => comment(reply))}
+          {replies?.map(reply => comment(reply))}
           {thread.loading && <p className="muted" role="status">正在加载回复…</p>}
           {thread.error && <div className="comment-feedback"><p className="error" role="alert">{thread.error}</p>
             <button className="plain" onClick={() => void openThread(item.id, thread.page?.cursor ?? undefined)}>重试</button>

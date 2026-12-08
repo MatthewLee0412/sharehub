@@ -2,14 +2,13 @@ package com.sharehub;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import java.sql.Statement;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
-import java.sql.Statement;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import org.springframework.http.HttpStatus;
@@ -31,13 +30,15 @@ class Timeline {
     private final JdbcTemplate jdbc;
     private final Media media;
     private final Topics topics;
+    private final Notifications notifications;
     private final NamedParameterJdbcTemplate namedJdbc;
 
-    Timeline(EntityManager db, JdbcTemplate jdbc, Media media, Topics topics) {
+    Timeline(EntityManager db, JdbcTemplate jdbc, Media media, Topics topics, Notifications notifications) {
         this.db = db;
         this.jdbc = jdbc;
         this.media = media;
         this.topics = topics;
+        this.notifications = notifications;
         this.namedJdbc = new NamedParameterJdbcTemplate(jdbc);
     }
 
@@ -46,7 +47,7 @@ class Timeline {
             .setParameter("name", username).getSingleResult();
     }
 
-    List<Entry> feed(String username, String search, String tag, Long before, boolean mine, boolean favorites) {
+    List<Entry> feed(String username, String search, String tag, Long before, Integer beforeRank, boolean mine, boolean favorites) {
         Member viewer = member(username);
         Long topicId = tag.isBlank() ? null : topics.find(tag);
         if (!tag.isBlank() && topicId == null) return List.of();
@@ -55,15 +56,35 @@ class Timeline {
         String favoriteJoin = favorites ? " JOIN favorites f ON f.post_id = p.id AND f.member_id = :viewer" : "";
         String ownFilter = mine ? " AND p.author_id = :viewer" : "";
         String tagFilter = topicId == null ? "" : " AND EXISTS (SELECT 1 FROM post_tags pt WHERE pt.post_id = p.id AND pt.topic_id = :topic)";
+        String query = Topics.normalize(search);
+        String tagQuery = query.startsWith("#") ? query.substring(1) : query;
+        Long exactTopic = tagQuery.isEmpty() ? null : topics.find(tagQuery);
+        String rank = query.isEmpty() ? "0" : """
+            CASE
+                WHEN EXISTS (SELECT 1 FROM post_tags pt WHERE pt.post_id = p.id AND pt.topic_id = :exactTopic) THEN 3
+                WHEN LOCATE(:search, LOWER(p.title)) > 0 THEN 2
+                WHEN :tagSearch <> '' AND EXISTS (SELECT 1 FROM post_tags pt JOIN topics t ON t.id = pt.topic_id
+                    WHERE pt.post_id = p.id AND LOCATE(:tagSearch, LOWER(t.display_name)) > 0) THEN 1
+                WHEN LOCATE(:search, LOWER(p.body)) > 0 THEN 0
+                ELSE -1
+            END
+            """;
+        String cursor = query.isEmpty() || beforeRank == null ? "sort_id < :before" : """
+            (search_rank < :beforeRank OR (search_rank = :beforeRank AND sort_id < :before))
+            """;
         String sql = """
-            SELECT p.id FROM posts p%s
-            WHERE %s < :before
-              AND (:search = '' OR LOCATE(:search, LOWER(p.title)) > 0 OR LOCATE(:search, LOWER(p.body)) > 0)
-            %s%s ORDER BY %s DESC LIMIT 15
-            """.formatted(favoriteJoin, order, ownFilter, tagFilter, order);
+            SELECT id, search_rank FROM (
+                SELECT p.id, %s AS sort_id, %s AS search_rank
+                FROM posts p%s WHERE 1 = 1 %s%s
+            ) ranked
+            WHERE search_rank >= 0 AND %s
+            ORDER BY search_rank DESC, sort_id DESC LIMIT 15
+            """.formatted(order, rank, favoriteJoin, ownFilter, tagFilter, cursor);
         var params = Map.of("viewer", viewer.profile().id(), "before", before == null ? Long.MAX_VALUE : before,
-            "search", search.strip().toLowerCase(Locale.ROOT), "topic", topicId == null ? 0L : topicId);
-        List<Long> ids = namedJdbc.queryForList(sql, params, Long.class);
+            "search", query, "topic", topicId == null ? 0L : topicId, "tagSearch", tagQuery,
+            "exactTopic", exactTopic == null ? 0L : exactTopic, "beforeRank", beforeRank == null ? 0 : beforeRank);
+        var matches = namedJdbc.query(sql, params, (row, index) -> new FeedMatch(row.getLong("id"), row.getInt("search_rank")));
+        List<Long> ids = matches.stream().map(FeedMatch::id).toList();
         if (ids.isEmpty()) return List.of();
 
         var posts = new HashMap<Long, Post>();
@@ -71,9 +92,9 @@ class Timeline {
             .setParameter("ids", ids).getResultList().forEach(post -> posts.put(post.id, post));
         var labels = topics.names(ids);
         var stats = engagement(ids, viewer.profile().id());
-        return ids.stream().map(posts::get).filter(Objects::nonNull)
-            .filter(post -> stats.containsKey(post.id))
-            .map(post -> entry(post, labels.getOrDefault(post.id, List.of()), stats.get(post.id))).toList();
+        return matches.stream().filter(match -> posts.containsKey(match.id()) && stats.containsKey(match.id()))
+            .map(match -> entry(posts.get(match.id()), labels.getOrDefault(match.id(), List.of()), stats.get(match.id()),
+                query.isEmpty() ? null : match.rank())).toList();
     }
 
     Entry detail(long id, String username) {
@@ -184,16 +205,29 @@ class Timeline {
             COMMENT_ROW, id, parent, before == null ? Long.MAX_VALUE : before);
     }
 
+    LocatedComment locateComment(long postId, long commentId) {
+        Comment comment = findComment(postId, commentId);
+        Comment root = comment.parentId() == null ? comment : findComment(postId, comment.parentId());
+        return new LocatedComment(root, comment);
+    }
+
+    private Comment findComment(long postId, long commentId) {
+        return jdbc.query(COMMENT_FIELDS + " WHERE c.post_id = ? AND c.id = ?", COMMENT_ROW, postId, commentId)
+            .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "这条评论不存在"));
+    }
+
     @Transactional
     PublishedComment comment(long id, String username, String input, Long replyTo) {
         String body = input == null ? "" : input.strip();
         if (body.isEmpty() || body.length() > 1000) throw bad("评论需要 1 到 1000 个字符");
-        lockedPost(id);
+        Post post = lockedPost(id);
         Member author = member(username);
+        long recipient = post.author.profile().id();
         Long thread = null;
         if (replyTo != null) {
             var target = commentTarget(id, replyTo);
             thread = target.parentId() == null ? target.id() : target.parentId();
+            recipient = target.authorId();
         }
 
         var keys = new GeneratedKeyHolder();
@@ -212,7 +246,8 @@ class Timeline {
             return statement;
         }, keys);
         long commentId = Objects.requireNonNull(keys.getKey()).longValue();
-        Comment comment = jdbc.queryForObject(COMMENT_FIELDS + " WHERE c.id = ?", COMMENT_ROW, commentId);
+        if (recipient != author.profile().id()) notifications.create(commentId, recipient);
+        Comment comment = findComment(id, commentId);
         long count = jdbc.queryForObject("SELECT COUNT(*) FROM comments WHERE post_id = ?", Long.class, id);
         long threadCount = parent == null ? 0 : jdbc.queryForObject(
             "SELECT COUNT(*) FROM comments WHERE post_id = ? AND parent_id = ?", Long.class, id, parent);
@@ -220,8 +255,8 @@ class Timeline {
     }
 
     private CommentTarget commentTarget(long id, long commentId) {
-        return jdbc.query("SELECT id, parent_id FROM comments WHERE post_id = ? AND id = ?",
-            (row, index) -> new CommentTarget(row.getLong(1), row.getObject(2, Long.class)), id, commentId)
+        return jdbc.query("SELECT id, parent_id, author_id FROM comments WHERE post_id = ? AND id = ?",
+            (row, index) -> new CommentTarget(row.getLong(1), row.getObject(2, Long.class), row.getLong(3)), id, commentId)
             .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "这条评论不存在"));
     }
 
@@ -256,12 +291,12 @@ class Timeline {
 
     private Entry entry(Post post, Member viewer) {
         var ids = List.of(post.id);
-        return entry(post, topics.names(ids).getOrDefault(post.id, List.of()), engagement(ids, viewer.profile().id()).get(post.id));
+        return entry(post, topics.names(ids).getOrDefault(post.id, List.of()), engagement(ids, viewer.profile().id()).get(post.id), null);
     }
 
-    private Entry entry(Post post, List<String> labels, Engagement stats) {
+    private Entry entry(Post post, List<String> labels, Engagement stats, Integer searchRank) {
         return new Entry(post.id, post.author.profile(), post.title, post.body, labels,
-            List.copyOf(post.images), post.publishedAt, stats.likes(), stats.replies(), stats.liked(), stats.favoriteId());
+            List.copyOf(post.images), post.publishedAt, stats.likes(), stats.replies(), stats.liked(), stats.favoriteId(), searchRank);
     }
 
     private List<String> applyDraft(Post post, Draft draft, int imageCount) {
@@ -288,10 +323,12 @@ class Timeline {
 
     record Draft(String title, String body, List<String> tags) {}
     record Entry(long id, Member.Profile author, String title, String body, List<String> tags,
-                 List<String> images, Instant publishedAt, long likes, long replies, boolean liked, Long favoriteId) {}
+                 List<String> images, Instant publishedAt, long likes, long replies, boolean liked, Long favoriteId, Integer searchRank) {}
+    record FeedMatch(long id, int rank) {}
     record Engagement(long likes, long replies, boolean liked, Long favoriteId) {}
     record Comment(long id, String body, Instant publishedAt, Member.Profile author,
                    Long parentId, Long replyToId, String replyToName, long replyCount) {}
-    record CommentTarget(long id, Long parentId) {}
+    record CommentTarget(long id, Long parentId, long authorId) {}
+    record LocatedComment(Comment root, Comment comment) {}
     record PublishedComment(Comment comment, long commentCount, long threadCount) {}
 }

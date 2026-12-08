@@ -1,13 +1,18 @@
 export type Member = { id: number; name: string; team: string; color: string; admin: boolean }
 export type Post = {
   id: number; author: Member; title: string; body: string; tags: string[]; images: string[]
-  publishedAt: string; likes: number; replies: number; liked: boolean; favoriteId: number | null
+  publishedAt: string; likes: number; replies: number; liked: boolean; favoriteId: number | null; searchRank: number | null
 }
 export type Reply = {
   id: number; body: string; author: Member; publishedAt: string
   parentId: number | null; replyToId: number | null; replyToName: string | null; replyCount: number
 }
 export type PublishedReply = { comment: Reply; commentCount: number; threadCount: number }
+export type LocatedReply = { root: Reply; comment: Reply }
+export type Notice = {
+  id: number; postId: number; postTitle: string; actor: Member; body: string
+  publishedAt: string; reply: boolean; read: boolean
+}
 export type Topic = { id: number; name: string; count: number }
 export type Draft = { title: string; body: string; tags: string[] }
 export type Session = { user: Member | null; csrfHeader: string; csrfToken: string; demo: boolean }

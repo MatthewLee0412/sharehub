@@ -39,9 +39,13 @@ export async function copyText(text: string) {
   await navigator.clipboard.writeText(text)
 }
 
-export function CodeBlock({ code, language }: { code: string; language: string }) {
+export function CodeBlock({ code, language, preview }: { code: string; language: string; preview: boolean }) {
   const [state, setState] = useState<'idle' | 'copied' | 'error'>('idle')
-  const highlighted = hljs.getLanguage(language) ? hljs.highlight(code, { language }).value : null
+  const [expanded, setExpanded] = useState(false)
+  const lines = code.split('\n')
+  const canExpand = preview && lines.length > 5
+  const visibleCode = canExpand && !expanded ? lines.slice(0, 5).join('\n') : code
+  const highlighted = hljs.getLanguage(language) ? hljs.highlight(visibleCode, { language }).value : null
 
   async function copy() {
     try {
@@ -62,11 +66,14 @@ export function CodeBlock({ code, language }: { code: string; language: string }
     </figcaption>
     <pre tabIndex={0} aria-label="代码片段"><code>{highlighted
       ? <span dangerouslySetInnerHTML={{ __html: highlighted }} />
-      : code}</code></pre>
+      : visibleCode}</code></pre>
+    {canExpand && <button type="button" className="code-expand" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+      {expanded ? '收起代码' : `展开代码（${lines.length} 行）`}
+    </button>}
   </figure>
 }
 
-export function Body({ text }: { text: string }) {
+export function Body({ text, preview }: { text: string; preview: boolean }) {
   return <div className="markdown">
     <Markdown skipHtml remarkPlugins={[gfm, breaks]} components={{
       pre({ children }: { children?: ReactNode }) {
@@ -76,7 +83,7 @@ export function Body({ text }: { text: string }) {
         const language = className?.match(/language-([\w+-]+)/)?.[1] ?? ''
         const code = String(children ?? '')
         if (language || code.endsWith('\n') || node?.position?.start.line !== node?.position?.end.line) {
-          return <CodeBlock code={code.replace(/\n$/, '')} language={language} />
+          return <CodeBlock code={code.replace(/\n$/, '')} language={language} preview={preview} />
         }
         return <code>{children}</code>
       },
@@ -88,17 +95,28 @@ export function Body({ text }: { text: string }) {
   </div>
 }
 
-export function previewText(text: string, full: boolean) {
-  if (full || text.length <= 520) return text
-  let end = 495
-  const boundaries = [...text.matchAll(/^(?:`{3,}|~{3,}).*$/gm)]
-  for (let i = 0; i < boundaries.length; i += 2) {
-    const start = boundaries[i].index!
-    const close = boundaries[i + 1]
-    if (start < end && (!close || close.index! + close[0].length > end)) {
-      end = start
-      break
+export function previewText(text: string) {
+  const visible: string[] = []
+  let characters = 0
+  let proseLines = 0
+  let fence = ''
+  for (const line of text.split('\n')) {
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/)
+    if (fence) {
+      visible.push(line)
+      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = ''
+      continue
     }
+    if (proseLines >= 7 || characters >= 380) return visible.join('\n').trimEnd()
+    if (marker) fence = marker[1]
+    const points = Array.from(line)
+    if (!fence && characters + points.length > 380) {
+      visible.push(points.slice(0, 380 - characters).join(''))
+      return visible.join('\n').trimEnd()
+    }
+    visible.push(line)
+    characters += Math.min(points.length, 380) + 1
+    proseLines += 1
   }
-  return text.slice(0, end).trimEnd()
+  return text
 }

@@ -1,15 +1,17 @@
 import {
-  ArrowLeft, ArrowRight, BookOpen, Bookmark, Check, Code2, Hash, Heart, House, Link2, LogOut,
-  MessageCircle, MoreHorizontal, Plus, Search, Users, X,
+  ArrowLeft, ArrowRight, Bell, BookOpen, Bookmark, Check, Code2, Hash, Heart, House, Link2, LockKeyhole, LogOut,
+  MessageCircle, MoreHorizontal, Plus, Search, Terminal, Users, X,
 } from 'lucide-react'
-import { useEffect, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import '@fontsource-variable/inter'
 import 'highlight.js/styles/github-dark.css'
-import { json, message, readSession, request, type Member, type Post, type Session, type Topic } from './api'
+import { json, message, readSession, request, type Member, type Notice, type Post, type Session, type Topic } from './api'
 import { Composer } from './Composer'
 import { Comments } from './Comments'
 import { Avatar, Body, copyText, dateLabel, previewText } from './Content'
+import { NoticeCenter } from './NoticeCenter'
+import { PostImages } from './PostImages'
 import './style.css'
 
 type Navigate = (path: string) => void
@@ -26,7 +28,19 @@ function NavLink({ path, go, className, children, current }: {
 }
 
 function Brand() {
-  return <span className="brand"><span className="brand-mark"><Code2 size={24} strokeWidth={2.4}/></span>Share<span className="brand-accent">Hub</span></span>
+  return <span className="brand"><span className="brand-mark"><Code2 size={23} strokeWidth={2.2} aria-hidden="true"/></span>Share<span className="brand-accent">Hub</span></span>
+}
+
+function WorkspaceHeading({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: ReactNode }) {
+  return <header className="feed-heading">
+    <div className="heading-content">
+      <div className="workspace-name">研发工作区</div>
+      <h1>{title}</h1>
+      {subtitle && <p>{subtitle}</p>}
+    </div>
+    <div className="workspace-art" aria-hidden="true"><span><Terminal size={26} strokeWidth={1.6}/></span></div>
+    {actions}
+  </header>
 }
 
 function Login({ demo, accepted }: { demo: boolean; accepted: (value: Session) => void }) {
@@ -51,13 +65,12 @@ function Login({ demo, accepted }: { demo: boolean; accepted: (value: Session) =
 
   return <main className="login-layout">
     <section className="login-card surface">
-      <Brand />
-      <h1>登录研发工作区</h1>
+      <header className="login-heading"><Brand /><h1>登录研发工作区</h1></header>
       <form onSubmit={event => { event.preventDefault(); void signIn(username, password) }}>
         <label>账号 <input required autoComplete="username" value={username} onChange={event => setUsername(event.target.value)} /></label>
         <label>密码 <input required type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} /></label>
         {error && <p role="alert" className="error">{error}</p>}
-        <button className="primary" disabled={busy}>登录 <ArrowRight size={17}/></button>
+        <button className="primary" disabled={busy}>{busy ? '正在登录…' : '登录'} <ArrowRight size={17} aria-hidden="true"/></button>
         {demo && <button type="button" className="secondary" disabled={busy} onClick={() => void signIn('demo', 'ShareHub123!')}>使用演示账号</button>}
       </form>
     </section>
@@ -73,8 +86,10 @@ function Entry({ post, viewer, go, onUpdate, onRemove, full = false, filter }: {
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   const path = '/posts/' + post.id
-  const text = previewText(post.body, full)
+  const preview = full ? post.body : previewText(post.body)
+  const text = expanded ? post.body : preview
   const own = post.author.id === viewer.id
   const saved = post.favoriteId != null
 
@@ -114,7 +129,7 @@ function Entry({ post, viewer, go, onUpdate, onRemove, full = false, filter }: {
 
   if (editing) return <Composer viewer={viewer} post={post} onSave={saved => { onUpdate(saved, true); setEditing(false) }} onCancel={() => setEditing(false)} />
 
-  return <article className="surface entry">
+  return <article className="surface entry" id={full ? undefined : `feed-post-${post.id}`}>
     <header className="entry-header">
       <Avatar member={post.author} />
       <div className="author">
@@ -133,13 +148,11 @@ function Entry({ post, viewer, go, onUpdate, onRemove, full = false, filter }: {
       </details>}
     </header>
     {post.title && (full ? <h1>{post.title}</h1> : <h2><NavLink path={path} go={go}>{post.title}</NavLink></h2>)}
-    {text && <Body text={text} />}
-    {text !== post.body && <NavLink path={path} go={go} className="read-more">阅读全文 <ArrowRight size={15}/></NavLink>}
-    {post.images.length > 0 && <div className={`entry-images ${post.images.length === 1 ? 'single' : ''}`}>
-      {post.images.map((image, index) => <a key={image} href={`/api/media/${image}`} target="_blank" rel="noreferrer">
-        <img src={`/api/media/${image}`} loading="lazy" alt={`分享图片 ${index + 1}`} />
-      </a>)}
-    </div>}
+    {text && <Body text={text} preview={!full} />}
+    {preview !== post.body && <button type="button" className="read-more" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+      {expanded ? '收起正文' : '展开正文'}
+    </button>}
+    {post.images.length > 0 && <PostImages images={post.images} full={full} />}
     {post.tags.length > 0 && <div className="chips">{post.tags.map(tag => <button className="chip" key={tag} onClick={() => filter(tag)}># {tag}</button>)}</div>}
     {error && <p className="error" role="alert">{error}</p>}
     {confirmDelete && <div className="delete-confirm">
@@ -189,7 +202,7 @@ function Members() {
   }
 
   return <>
-    <div className="feed-heading"><h1>成员管理</h1></div>
+    <WorkspaceHeading title="成员管理" />
     <section className="surface members">
       <h2>开通研发账号</h2>
       <form onSubmit={submit}>
@@ -210,8 +223,28 @@ function Members() {
   </>
 }
 
+type FeedCursor = { before: number; beforeRank?: number }
+type FeedPosition = { scroll: number; anchor?: { id: string; offset: number } }
+type FeedSnapshot = FeedPosition & { route: string; items: Post[]; cursor: FeedCursor | null }
+
+const postPath = /^\/posts\/(\d+)$/
+const currentPath = () => window.location.pathname + window.location.search + window.location.hash
+
+function TopicList({ topics, selected, error, onSelect }: {
+  topics: Topic[]; selected: string; error: string; onSelect: (name: string) => void
+}) {
+  return topics.length > 0 ? <ul>{topics.map(topic => {
+    const active = selected.toLowerCase() === topic.name.toLowerCase()
+    return <li key={topic.id}>
+      <button className={active ? 'selected' : ''} aria-pressed={active} onClick={() => onSelect(topic.name)}>
+        <span><span className="hash">#</span> {topic.name}</span><span className="topic-count" title={`${topic.count} 条分享`}>{topic.count}</span>
+      </button>
+    </li>
+  })}</ul> : <p className="muted">{error || '还没有话题'}</p>
+}
+
 function Workspace({ viewer, signOut }: { viewer: Member; signOut: () => void }) {
-  const [route, setRoute] = useState(window.location.pathname + window.location.search)
+  const [location, setLocation] = useState(currentPath)
   const [items, setItems] = useState<Post[] | null>(null)
   const [detail, setDetail] = useState<Post | null>(null)
   const [topics, setTopics] = useState<Topic[]>([])
@@ -221,64 +254,130 @@ function Workspace({ viewer, signOut }: { viewer: Member; signOut: () => void })
   const [search, setSearch] = useState('')
   const [refresh, setRefresh] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
-  const [cursor, setCursor] = useState<number | null>(null)
-  const index = new URL(route, window.location.origin)
+  const [cursor, setCursor] = useState<FeedCursor | null>(null)
+  const [composeOpen, setComposeOpen] = useState(false)
+  const [unread, setUnread] = useState(0)
+  const [noticeRefresh, setNoticeRefresh] = useState(0)
+  const savedFeed = useRef<FeedSnapshot | null>(null)
+  const restoreScroll = useRef<FeedPosition | null>(null)
+  const restoreRoute = useRef<string | null>(null)
+  const moreRequest = useRef<AbortController | null>(null)
+  const composeButton = useRef<HTMLButtonElement>(null)
+  const mobileTopics = useRef<HTMLDetailsElement>(null)
+  const index = new URL(location, window.location.origin)
+  const route = index.pathname + index.search
   const mine = index.pathname === '/mine'
   const favorites = index.pathname === '/favorites'
   const members = index.pathname === '/members' && viewer.admin
-  const postId = index.pathname.match(/^\/posts\/(\d+)$/)?.[1]
+  const notices = index.pathname === '/notifications'
+  const postId = index.pathname.match(postPath)?.[1]
+  const commentId = index.hash.match(/^#comment-(\d+)$/)?.[1]
+  const backRoute: string = postId && typeof window.history.state?.sharehubFrom === 'string' ? window.history.state.sharehubFrom : '/'
   const tag = index.searchParams.get('tag') ?? ''
   const q = index.searchParams.get('q') ?? ''
+  const isFeed = !members && !notices && !postId
+  const showComposer = isFeed && !mine && !favorites && !q && !tag
   const feedPath = '/posts?' + new URLSearchParams({ tag, q, mine: String(mine), favorites: String(favorites) })
 
-  function go(path: string) {
+  function showLocation(path: string, returning = false) {
     const next = new URL(path, window.location.origin)
     const nextRoute = next.pathname + next.search
-    if (window.location.pathname + window.location.search + window.location.hash !== path) window.history.pushState(null, '', path)
     if (nextRoute !== route) {
-      setItems(null)
-      setCursor(null)
+      moreRequest.current?.abort()
+      moreRequest.current = null
+      setLoadingMore(false)
+      const saved = returning && savedFeed.current?.route === nextRoute ? savedFeed.current : null
+      if (returning) savedFeed.current = null
+      restoreRoute.current = saved?.route ?? null
+      restoreScroll.current = saved
+      setItems(saved?.items ?? null)
+      setCursor(saved?.cursor ?? null)
       setDetail(null)
       setError('')
-      setRoute(nextRoute)
-      window.scrollTo(0, 0)
+      if (!saved) window.scrollTo(0, 0)
     }
-    if (nextRoute === route && !next.hash) window.scrollTo(0, 0)
-    if (next.hash) requestAnimationFrame(() => document.getElementById(next.hash.slice(1))?.scrollIntoView({ behavior: 'instant' }))
+    setLocation(path)
+  }
+
+  function go(path: string) {
+    if (currentPath() === path) {
+      if (!index.hash) window.scrollTo(0, 0)
+      else document.getElementById(index.hash.slice(1))?.scrollIntoView({ behavior: 'instant' })
+      return
+    }
+    const next = new URL(path, window.location.origin)
+    const nextRoute = next.pathname + next.search
+    const nextPost = next.pathname.match(postPath)?.[1]
+    if (postId && nextRoute === route) {
+      window.history.replaceState(window.history.state, '', path)
+    } else if (nextPost && !postId && !members) {
+      const card = document.getElementById(`feed-post-${nextPost}`)
+      const anchor = card ? { id: card.id, offset: card.getBoundingClientRect().top } : undefined
+      savedFeed.current = items && !notices ? { route, items, cursor, scroll: window.scrollY, anchor } : null
+      window.history.pushState({ sharehubFrom: route }, '', path)
+    } else {
+      savedFeed.current = null
+      window.history.pushState(null, '', path)
+    }
+    showLocation(path)
+  }
+
+  function backToList() {
+    if (window.history.state?.sharehubFrom) window.history.back()
+    else go('/')
   }
 
   useEffect(() => {
+    const previous = window.history.scrollRestoration
+    window.history.scrollRestoration = 'manual'
+    return () => { window.history.scrollRestoration = previous; moreRequest.current?.abort() }
+  }, [])
+
+  useEffect(() => {
     function back() {
-      setDetail(null)
-      setItems(null)
-      setCursor(null)
-      setError('')
-      setRoute(window.location.pathname + window.location.search)
-      setRefresh(value => value + 1)
+      showLocation(currentPath(), Boolean(postId))
     }
     window.addEventListener('popstate', back)
     return () => window.removeEventListener('popstate', back)
-  }, [])
+  }, [route, postId])
+
+  useLayoutEffect(() => {
+    const position = restoreScroll.current
+    if (!position || !items) return
+    const anchor = position.anchor && document.getElementById(position.anchor.id)
+    const scroll = anchor && position.anchor ? window.scrollY + anchor.getBoundingClientRect().top - position.anchor.offset : position.scroll
+    window.scrollTo(0, scroll)
+    restoreScroll.current = null
+  }, [route, items])
 
   useEffect(() => { setSearch(q) }, [q])
 
   function nextCursor(list: Post[]) {
     if (list.length < 15) return null
     const last = list.at(-1)!
-    return favorites ? last.favoriteId : last.id
+    const before = favorites ? last.favoriteId : last.id
+    return before === null ? null : { before, beforeRank: last.searchRank ?? undefined }
   }
   useEffect(() => {
+    if (members || notices) return
+    if (restoreRoute.current === route) {
+      restoreRoute.current = null
+      return
+    }
     const controller = new AbortController()
-    if (members) return
     if (postId) {
-      request<Post>('/posts/' + postId, { signal: controller.signal }).then(setDetail)
+      request<Post>('/posts/' + postId, { signal: controller.signal }).then(post => {
+        if (!controller.signal.aborted) setDetail(post)
+      })
         .catch(caught => { if (!controller.signal.aborted) setError(message(caught)) })
     } else {
-      request<Post[]>(feedPath, { signal: controller.signal }).then(list => { setItems(list); setCursor(nextCursor(list)) })
+      request<Post[]>(feedPath, { signal: controller.signal }).then(list => {
+        if (!controller.signal.aborted) { setItems(list); setCursor(nextCursor(list)) }
+      })
         .catch(caught => { if (!controller.signal.aborted) setError(message(caught)) })
     }
     return () => controller.abort()
-  }, [feedPath, postId, members, refresh, favorites])
+  }, [route, feedPath, postId, members, notices, refresh])
 
   useEffect(() => {
     request<Topic[]>('/topics').then(value => { setTopics(value); setTopicError('') })
@@ -286,39 +385,87 @@ function Workspace({ viewer, signOut }: { viewer: Member; signOut: () => void })
   }, [refresh, topicRefresh])
 
   useEffect(() => {
-    if (detail && window.location.hash === '#comments') document.getElementById('comments')?.scrollIntoView()
-  }, [detail?.id])
+    if (detail && index.hash === '#comments') document.getElementById('comments')?.scrollIntoView()
+  }, [detail?.id, index.hash])
+
+  useEffect(() => {
+    let active: AbortController | undefined
+    function checkUnread() {
+      if (document.visibilityState === 'hidden') return
+      active?.abort()
+      const controller = new AbortController()
+      active = controller
+      request<{ unread: number }>('/notifications/unread', { signal: controller.signal })
+        .then(value => { if (!controller.signal.aborted) setUnread(value.unread) })
+        .catch(() => { /* Retry when the window returns to focus or the timer fires. */ })
+    }
+    checkUnread()
+    const timer = window.setInterval(checkUnread, 30_000)
+    document.addEventListener('visibilitychange', checkUnread)
+    window.addEventListener('focus', checkUnread)
+    return () => {
+      active?.abort()
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', checkUnread)
+      window.removeEventListener('focus', checkUnread)
+    }
+  }, [notices, noticeRefresh])
+
+  function openNotice(item: Notice, path: string) {
+    go(path)
+    if (item.read) return
+    void request(`/notifications/${item.id}/read`, { method: 'PUT' })
+      .then(() => setNoticeRefresh(value => value + 1))
+      .catch(() => { /* The notice remains unread and can be opened again. */ })
+  }
 
   function filter(name: string) { go('/?' + new URLSearchParams({ tag: name })) }
   function update(post: Post, edited = false) {
+    if (window.location.pathname + window.location.search !== route) return
     setItems(previous => previous?.flatMap(item => {
       if (item.id !== post.id) return [item]
       const matchesTag = !tag || post.tags.some(value => value.toLowerCase() === tag.toLowerCase())
       if (!matchesTag || (favorites && post.favoriteId == null)) return []
-      return [post]
+      return [{ ...post, searchRank: item.searchRank }]
     }) ?? null)
+    if (savedFeed.current) {
+      if (edited) savedFeed.current = null
+      else if (savedFeed.current.route.split('?')[0] !== '/favorites' || post.favoriteId !== null) {
+        savedFeed.current.items = savedFeed.current.items.map(item => item.id === post.id ? { ...post, searchRank: item.searchRank } : item)
+      } else {
+        savedFeed.current.items = savedFeed.current.items.filter(item => item.id !== post.id)
+      }
+    }
     if (postId) setDetail(post)
-    if (edited) setTopicRefresh(value => value + 1)
+    if (edited) {
+      setTopicRefresh(value => value + 1)
+      if (q) setRefresh(value => value + 1)
+    }
   }
 
   function focusComposer() {
-    if (postId || members || mine || favorites || q || tag) go('/')
+    if (route !== '/') go('/')
+    setComposeOpen(true)
     requestAnimationFrame(() => document.getElementById('share-body')?.focus())
   }
 
   async function loadMore() {
-    if (!cursor) return
+    if (!cursor || moreRequest.current) return
+    const controller = new AbortController()
+    moreRequest.current = controller
     setLoadingMore(true)
     setError('')
     try {
-      const list = await request<Post[]>(feedPath + '&before=' + cursor)
-      if (window.location.pathname + window.location.search !== route) return
-      setItems(previous => [...previous ?? [], ...list])
+      const params = new URLSearchParams({ before: String(cursor.before) })
+      if (cursor.beforeRank !== undefined) params.set('beforeRank', String(cursor.beforeRank))
+      const list = await request<Post[]>(`${feedPath}&${params}`, { signal: controller.signal })
+      if (controller.signal.aborted) return
+      setItems(previous => [...previous ?? [], ...list.filter(post => !previous?.some(item => item.id === post.id))])
       setCursor(nextCursor(list))
     } catch (caught) {
-      setError(message(caught))
+      if (!controller.signal.aborted) setError(message(caught))
     } finally {
-      setLoadingMore(false)
+      if (moreRequest.current === controller) { moreRequest.current = null; setLoadingMore(false) }
     }
   }
 
@@ -331,46 +478,97 @@ function Workspace({ viewer, signOut }: { viewer: Member; signOut: () => void })
           event.preventDefault()
           go(search.trim() ? '/?' + new URLSearchParams({ q: search.trim() }) : '/')
         }}>
-          <Search size={18} />
-          <input value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索关键词…" aria-label="搜索动态" maxLength={120}/>
+          <Search size={18} aria-hidden="true" />
+          <input value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索动态…" aria-label="搜索动态" maxLength={500}/>
           {search && <button type="button" className="icon-button" aria-label="清空搜索" onClick={() => { setSearch(''); if (q) go('/') }}><X size={15}/></button>}
         </form>
-        <button className="top-account" onClick={signOut} aria-label="退出登录" title="退出登录">
-          <Avatar member={viewer} size="small"/><span>{viewer.name}</span><LogOut size={16}/>
-        </button>
+        <div className="top-actions">
+          <NavLink path="/notifications" go={path => {
+            if (notices) setNoticeRefresh(value => value + 1)
+            go(path)
+          }} className="icon-button notice-link" current={notices}>
+            <Bell size={20} aria-hidden="true"/>
+            <span className="sr-only">提醒{unread > 0 ? `，${unread} 条未读` : ''}</span>
+            {unread > 0 && <span className="notice-badge" aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
+          </NavLink>
+          <button className="top-account" onClick={signOut} aria-label="退出登录" title="退出登录">
+            <Avatar member={viewer} size="small"/><span>{viewer.name}</span><LogOut size={16}/>
+          </button>
+        </div>
       </div>
     </header>
     <div className="layout">
       <aside className="left-rail">
         <nav aria-label="工作区导航" className="navigation">
-          <div className="nav-caption">工作区</div>
-          <NavLink path="/" go={go} className={`nav-item ${!mine && !favorites && !postId && !members ? 'active' : ''}`} current={index.pathname === '/' && !q && !tag}><House size={19}/> <span>最新动态</span></NavLink>
+          <NavLink path="/" go={go} className={`nav-item ${!mine && !favorites && !postId && !members && !notices ? 'active' : ''}`} current={index.pathname === '/' && !q && !tag}><House size={19}/> <span>最新动态</span></NavLink>
           <NavLink path="/mine" go={go} className={`nav-item ${mine ? 'active' : ''}`} current={mine}><BookOpen size={18}/> <span>我的分享</span></NavLink>
           <NavLink path="/favorites" go={go} className={`nav-item ${favorites ? 'active' : ''}`} current={favorites}><Bookmark size={18}/> <span>我的收藏</span></NavLink>
           {viewer.admin && <NavLink path="/members" go={go} className={`nav-item ${members ? 'active' : ''}`} current={members}><Users size={19}/> <span>成员管理</span></NavLink>}
         </nav>
-        <button className="primary rail-compose" onClick={focusComposer}><Plus size={20}/> 写分享</button>
+        <button className="primary rail-compose" ref={composeButton} onClick={focusComposer}><Plus size={20}/> 写分享</button>
       </aside>
 
       <main className="main-pane" id="main" tabIndex={-1}>
-        {members ? <Members /> : postId ? <>
-          <NavLink path="/" go={go} className="back"><ArrowLeft size={17}/> 返回动态</NavLink>
+        {members ? <Members /> : notices ? <>
+          <WorkspaceHeading title="提醒" />
+          <NoticeCenter key={noticeRefresh} onOpen={openNotice} />
+        </> : postId ? <>
+          <NavLink path={backRoute} go={backToList} className="back"><ArrowLeft size={17}/>
+            {backRoute === '/notifications' ? '返回提醒' : backRoute.includes('q=') ? '返回搜索结果'
+              : backRoute.includes('tag=') ? '返回话题' : backRoute === '/favorites' ? '返回收藏'
+                : backRoute === '/mine' ? '返回我的分享' : '返回动态'}
+          </NavLink>
           {detail && <><Entry key={detail.id} post={detail} viewer={viewer} go={go} full filter={filter}
             onUpdate={update} onRemove={() => { go('/'); setRefresh(value => value + 1) }} />
-            <Comments key={detail.id} post={detail} viewer={viewer} onReply={total => {
-              setDetail(previous => previous ? { ...previous, replies: total } : previous)
+            <Comments key={detail.id} post={detail} viewer={viewer} focusId={commentId ? Number(commentId) : undefined} onReply={total => {
+              setDetail(previous => previous?.id === detail.id ? { ...previous, replies: total } : previous)
+              if (savedFeed.current) savedFeed.current.items = savedFeed.current.items.map(item => item.id === detail.id ? { ...item, replies: total } : item)
             }} /></>}
         </> : <>
-          <div className="feed-heading">
-            <div className="workspace-name"><span></span> 研发工作区</div>
-            <h1>{q ? '搜索结果' : tag ? '# ' + tag : mine ? '我的分享' : favorites ? '我的收藏' : '最新动态'}</h1>
-            {q && <p>包含「{q}」的动态</p>}
+          <WorkspaceHeading
+            title={q ? '搜索结果' : mine ? '我的分享' : favorites ? '我的收藏' : '最新动态'}
+            subtitle={q ? `关键词「${q}」` : undefined}
+            actions={!mine && !favorites && <details className="mobile-topics" ref={mobileTopics} onKeyDown={event => {
+              if (event.key !== 'Escape' || !event.currentTarget.open) return
+              event.currentTarget.open = false
+              event.currentTarget.querySelector('summary')?.focus()
+            }}>
+              <summary className="secondary"><Hash size={16} aria-hidden="true"/> 话题</summary>
+              <div className="surface topic-popover">
+                <TopicList topics={topics} selected={tag} error={topicError} onSelect={name => {
+                  if (mobileTopics.current) {
+                    mobileTopics.current.open = false
+                    mobileTopics.current.querySelector('summary')?.focus({ preventScroll: true })
+                  }
+                  filter(name)
+                }} />
+              </div>
+            </details>}
+          />
+        </>}
+        <div hidden={!showComposer} className={`home-composer${composeOpen ? ' is-open' : ''}`}>
+          <div className="mobile-compose-tools">
+            <button type="button" className="plain" aria-label="收起编辑" onClick={() => {
+              setComposeOpen(false)
+              composeButton.current?.focus()
+            }}><X size={16}/> 收起</button>
           </div>
-          {!mine && !favorites && !q && !tag && <Composer viewer={viewer} onSave={post => {
-            setItems(previous => [post, ...previous ?? []])
+          <Composer viewer={viewer} onSave={post => {
+            setComposeOpen(false)
+            setTopicRefresh(value => value + 1)
+            if (window.location.pathname + window.location.search !== '/') return
+            setItems(previous => previous?.some(item => item.id === post.id) ? previous : [post, ...previous ?? []])
             setRefresh(value => value + 1)
-          }} />}
-          {(q || tag) && <NavLink path="/" go={go} className="back"><ArrowLeft size={17}/> 返回最新动态</NavLink>}
+            composeButton.current?.focus({ preventScroll: true })
+          }} />
+        </div>
+        {isFeed && <>
+          {tag && <div className="feed-filters">
+            <NavLink path={q ? '/?' + new URLSearchParams({ q }) : '/'} go={go} className="chip clear-topic">
+              # {tag} <X size={14} aria-hidden="true"/><span className="sr-only">清除话题筛选</span>
+            </NavLink>
+          </div>}
+          {q && <NavLink path="/" go={go} className="back"><ArrowLeft size={17}/> 返回最新动态</NavLink>}
           {items?.length === 0 && !cursor && !error && <section className="surface empty">
             <BookOpen size={26}/><p>{q || tag ? '没有找到匹配的分享' : favorites ? '还没有收藏' : '还没有分享'}</p>
           </section>}
@@ -379,19 +577,15 @@ function Workspace({ viewer, signOut }: { viewer: Member; signOut: () => void })
           {cursor && <button className="secondary load-more" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? '加载中' : '加载更多'}</button>}
         </>}
         {error && <div className="surface async-state"><p className="error" role="alert">{error}</p><button className="secondary" onClick={() => { setError(''); setRefresh(value => value + 1) }}>重试</button></div>}
-        {!error && !members && !(postId ? detail : items) && <p role="status" className="async-state muted">正在加载动态…</p>}
+        {!error && !members && !notices && !(postId ? detail : items) && <p role="status" className="async-state muted">正在加载动态…</p>}
       </main>
 
       <aside className="right-rail">
         <section className="surface topics">
           <h2><span className="topic-icon"><Hash size={17}/></span> 话题</h2>
-          {topics.length > 0 ? <ul>{topics.map(topic => <li key={topic.id}>
-            <button className={tag.toLowerCase() === topic.name.toLowerCase() ? 'selected' : ''} onClick={() => filter(topic.name)}>
-              <span><span className="hash">#</span> {topic.name}</span><span className="topic-count" title={`${topic.count} 条分享`}>{topic.count}</span>
-            </button>
-          </li>)}</ul> : <p className="muted">{topicError || '还没有话题'}</p>}
+          <TopicList topics={topics} selected={tag} error={topicError} onSelect={filter} />
         </section>
-        <div className="internal"><span></span> 仅研发工作区成员可见</div>
+        <div className="internal"><LockKeyhole size={14} aria-hidden="true"/> 仅研发工作区成员可见</div>
       </aside>
     </div>
   </>
@@ -426,7 +620,7 @@ function App() {
   if (error) return <main className="login-layout"><section className="surface login-card"><Brand/><p className="error" role="alert">{error}</p><button className="primary" onClick={() => void load()}>重试</button></section></main>
   if (!session) return <main className="login-layout"><p role="status" className="muted">正在连接工作区…</p></main>
   if (!session.user) return <Login demo={session.demo} accepted={setSession} />
-  return <Workspace viewer={session.user} signOut={() => void signOut()} />
+  return <Workspace key={session.user.id} viewer={session.user} signOut={() => void signOut()} />
 }
 
 createRoot(document.getElementById('root')!).render(<App />)
